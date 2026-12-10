@@ -13,10 +13,11 @@ from typing import List, Optional, Tuple
 from uuid import uuid4
 
 from grpc import ServicerContext, StatusCode
-from google.protobuf.json_format import MessageToJson
 from google.protobuf.timestamp_pb2 import Timestamp
 
 from accelbyte_py_sdk import AccelByteSDK
+
+import observability as obs
 
 from matchFunction_pb2 import (
     BackfillTicket,
@@ -44,33 +45,26 @@ class AsyncMatchFunctionService(MatchFunctionServicer):
         logger: Optional[Logger] = None,
     ):
         self.sdk = sdk
-        self.logger = logger
+        self.logger = logger if logger is not None else obs.get_logger(__name__)
 
     async def GetStatCodes(self, request: GetStatCodesRequest, context: ServicerContext):
-        self.log_payload(f'{self.GetStatCodes.__name__} request: %s', request)
-
         try:
             rules_json = request.rules.json or "{}"
             rules_obj = json.loads(rules_json)
             rules = GameRules(**rules_obj)
         except ValidationError as error:
-            self.logger.error(error)
+            obs.record_client_error(self.logger, error, "invalid game rules")
             await context.abort(StatusCode.INVALID_ARGUMENT, details=str(error))
 
         response = StatCodesResponse(codes=[])
-
-        self.log_payload(f'{self.GetStatCodes.__name__} response: %s', response)
         return response
 
     async def ValidateTicket(self, request, context: ServicerContext):
-        self.log_payload(f'{self.ValidateTicket.__name__} request: %s', request)
         assert isinstance(request, ValidateTicketRequest)
         response = ValidateTicketResponse(valid_ticket=True)
-        self.log_payload(f'{self.ValidateTicket.__name__} response: %s', request)
         return response
 
     async def EnrichTicket(self, request, context: ServicerContext):
-        self.log_payload(f'{self.EnrichTicket.__name__} request: %s', request)
         assert isinstance(request, EnrichTicketRequest)
         response = EnrichTicketResponse()
         response.ticket.CopyFrom(request.ticket)
@@ -79,7 +73,6 @@ class AsyncMatchFunctionService(MatchFunctionServicer):
             self.logger.info(
                 "EnrichedTicket Attributes: {}".format(response.ticket.ticket_attributes)
             )
-        self.log_payload(f'{self.EnrichTicket.__name__} response: %s', request)
         return response
 
     async def MakeMatches(self, request_iterator, context: ServicerContext):
@@ -88,13 +81,12 @@ class AsyncMatchFunctionService(MatchFunctionServicer):
         rules: Optional[GameRules] = None
         unmatched_tickets: Optional[List[Ticket]] = None
         async for request in request_iterator:
-            self.log_payload(f'{self.MakeMatches.__name__} request: %s', request)
             assert isinstance(request, MakeMatchesRequest)
             if first_message:
                 first_message = False
                 if not request.HasField("parameters"):
                     error = "First message must have the expected 'parameters' set."
-                    self.logger.error(error)
+                    obs.record_client_error(self.logger, None, "first message has no parameters")
                     await context.abort(StatusCode.INVALID_ARGUMENT, details=error)
                 try:
                     parameters = request.parameters
@@ -103,14 +95,14 @@ class AsyncMatchFunctionService(MatchFunctionServicer):
                     rules = GameRules(**rules_obj)
                     unmatched_tickets = []
                 except ValidationError as error:
-                    self.logger.error(error)
+                    obs.record_client_error(self.logger, error, "invalid game rules")
                     await context.abort(StatusCode.INVALID_ARGUMENT, details=str(error))
             else:
                 assert rules is not None
                 assert unmatched_tickets is not None
                 if not request.HasField("ticket"):
                     error = "Message must have the expected 'ticket' set."
-                    self.logger.error(error)
+                    obs.record_client_error(self.logger, None, "message has no ticket")
                     await context.abort(StatusCode.INVALID_ARGUMENT, details=error)
 
                 ticket = request.ticket
@@ -124,7 +116,6 @@ class AsyncMatchFunctionService(MatchFunctionServicer):
                         response = MatchResponse()
                         response.match = match
                         self.logger.info("Match made and sent to client!")
-                        self.log_payload(f'{self.MakeMatches.__name__} response: %s', response)
                         yield response
                         matches_made += 1
                 else:
@@ -204,13 +195,12 @@ class AsyncMatchFunctionService(MatchFunctionServicer):
         unmatched_tickets: Optional[List[Ticket]] = None
         unmatched_backfill_tickets: Optional[List[BackfillTicket]] = None
         async for request in request_iterator:
-            self.log_payload(f'{self.BackfillMatches.__name__} request: %s', request)
             assert isinstance(request, BackfillMakeMatchesRequest)
             if first_message:
                 first_message = False
                 if not request.HasField("parameters"):
                     error = "First message must have the expected 'parameters' set."
-                    self.logger.error(error)
+                    obs.record_client_error(self.logger, None, "first message has no parameters")
                     await context.abort(StatusCode.INVALID_ARGUMENT, details=error)
                 try:
                     parameters = request.parameters
@@ -220,7 +210,7 @@ class AsyncMatchFunctionService(MatchFunctionServicer):
                     unmatched_tickets = []
                     unmatched_backfill_tickets = []
                 except ValidationError as error:
-                    self.logger.error(error)
+                    obs.record_client_error(self.logger, error, "invalid game rules")
                     await context.abort(StatusCode.INVALID_ARGUMENT, details=str(error))
             else:
                 assert rules is not None
@@ -240,7 +230,6 @@ class AsyncMatchFunctionService(MatchFunctionServicer):
                             response = BackfillResponse()
                             response.backfill_proposal = proposal
                             self.logger.info("Backfill proposal made and sent to client!")
-                            self.log_payload(f'{self.BackfillMatches.__name__} response: %s', response)
                             yield response
                             proposals_made += 1
                     else:
@@ -264,7 +253,6 @@ class AsyncMatchFunctionService(MatchFunctionServicer):
                             response = BackfillResponse()
                             response.backfill_proposal = proposal
                             self.logger.info("Backfill proposal made and sent to client!")
-                            self.log_payload(f'{self.BackfillMatches.__name__} response: %s', response)
                             yield response
                             proposals_made += 1
                     else:
@@ -326,10 +314,3 @@ class AsyncMatchFunctionService(MatchFunctionServicer):
                     break
 
         return proposals, unmatched_tickets, unmatched_backfill_tickets
-
-    # noinspection PyShadowingBuiltins
-    def log_payload(self, format : str, payload):
-        if not self.logger:
-            return
-        payload_json = MessageToJson(payload, preserving_proto_field_name=True)
-        self.logger.info(format.format(payload_json))

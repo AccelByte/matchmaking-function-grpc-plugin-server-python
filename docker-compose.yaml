@@ -1,6 +1,10 @@
 services:
   app:
-    build: .
+    build:
+      context: .
+      args:
+        # Reported as service.version. Baked into the image, e.g. APP_VERSION=$(git describe).
+        APP_VERSION: ${APP_VERSION:-dev}
     init: true
     ports:
       - "6565:6565"
@@ -11,7 +15,13 @@ services:
       - AB_BASE_URL=${AB_BASE_URL}
       - AB_NAMESPACE=${AB_NAMESPACE}
       - PLUGIN_GRPC_SERVER_AUTH_ENABLED
-      - OTEL_EXPORTER_ZIPKIN_ENDPOINT=http://host.docker.internal:9411/api/v2/spans
+      - OTEL_SERVICE_NAME
+      # Tracing stays disabled until this is set to a reachable OTLP collector endpoint.
+      - OTEL_EXPORTER_OTLP_ENDPOINT
+      - OTEL_EXPORTER_OTLP_PROTOCOL
+      - DEPLOYMENT_ENVIRONMENT
+      - LOG_LEVEL
+      - LOG_FORMAT
     extra_hosts:
       - host.docker.internal:host-gateway
     # logging:
